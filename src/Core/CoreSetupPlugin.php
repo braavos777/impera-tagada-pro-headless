@@ -6,10 +6,11 @@ namespace ImperaTagadaProHeadless\Core;
 
 use ImperaTagadaProHeadless\Core\Config\OptionKey;
 use ImperaTagadaProHeadless\Core\Config\PluginConfig;
+use ImperaTagadaProHeadless\Migration\Migration;
 
 /**
- * The plugin keeps no tables of its own: the gateway settings live in the
- * WooCommerce settings row, so activation and deactivation have nothing to do.
+ * The proxy domain pool lives in the plugin's own table (Migration). It
+ * holds the shop keys, so a deactivation keeps it - only an uninstall drops it.
  */
 class CoreSetupPlugin
 {
@@ -20,6 +21,7 @@ class CoreSetupPlugin
 
     public function activation(): void
     {
+        Migration::maybeUpgrade();
     }
 
     public function deactivation(): void
@@ -39,6 +41,9 @@ class CoreSetupPlugin
 
         $config = ImperaMain::config();
 
+        Migration::down($config);
+
+        delete_option($config->option(OptionKey::RotateMode));
         delete_option($config->option(OptionKey::SharedKey));
     }
 

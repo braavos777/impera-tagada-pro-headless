@@ -47,9 +47,12 @@ enum MetaKey: string
     /** test | live - of the attempt, from the server setting, never the browser's. */
     case Mode          = 'mode';
 
-    /** Set once the paid amount counted (unused here: no rotation, kept for parity). */
+    /** Set once the paid amount counted towards the proxy domain's rotation. */
     case TurnoverCounted = 'turnover_counted';
 
     /** Set while the outcome of the attempt is not known (PaymentReconciler). */
     case Unknown       = 'payment_unknown';
+
+    /** The card form URL issued for this order by /card/frame-link (on the proxy in proxy_domain). */
+    case FrameUrl      = 'frame_url';
 }

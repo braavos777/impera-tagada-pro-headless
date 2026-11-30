@@ -20,8 +20,8 @@ use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\PaymentUnknownExce
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentReconciler;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\PaymentMethod\PaymentMethodFactory;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Responses\ProcessPaymentResponse;
+use ImperaTagadaProHeadless\Modules\ProxyManager\DomainRotationService;
 use Throwable;
-use WC_Admin_Settings;
 use WC_Order;
 use WC_Payment_Gateway;
 
@@ -39,20 +39,14 @@ final class PaymentGateway extends WC_Payment_Gateway
 {
     private const CONFIG_FILE = __DIR__ . '/config/paypal-gateway-config.php';
 
-
-    /**
-     * Password fields whose stored value is never rendered back into the form.
-     */
-    private const SECRET_FIELDS = ['shop_key_secret'];
-
     public function __construct(
         public readonly PluginConfig $config,
         public readonly WcGatewaySettings $gatewaySettings,
         public readonly LoggerInterface $logger,
     ) {
         $this->id                 = $config->gatewayId;
-        $this->method_title       = 'Tagada Pro';
-        $this->method_description = 'Tagada checkout through a proxy domain.';
+        $this->method_title       = 'Tagada Pro Headless';
+        $this->method_description = 'Tagada checkout through a rotating pool of proxy domains.';
         $this->has_fields         = true;
         $this->supports           = ['products'];
 
@@ -85,21 +79,18 @@ final class PaymentGateway extends WC_Payment_Gateway
         $fields = require self::CONFIG_FILE;
 
         $this->form_fields = $fields['payment_fields'] ?? [];
-
-        $this->adjustSharedKeyField();
     }
 
     /**
-     * Hidden rather than failing at checkout: an unsupported currency, a
-     * missing key or a missing proxy domain would each make every payment fail,
-     * so the customer is not offered the method at all.
+     * Hidden rather than failing at checkout: an unsupported currency or a
+     * pool without an active keyed proxy domain would make every payment
+     * fail, so the customer is not offered the method at all.
      */
     public function is_available(): bool
     {
         return parent::is_available()
             && $this->isCurrencySupported()
-            && ShopKey::isConfigured()
-            && $this->hasProxyDomain();
+            && ShopKey::isConfigured();
     }
 
     /**
@@ -113,68 +104,6 @@ final class PaymentGateway extends WC_Payment_Gateway
         $this->gatewaySettings->flush();
 
         return $saved;
-    }
-
-    /**
-     * A stored key is never sent back to the browser: WooCommerce would put it
-     * in the input's value attribute, readable in the page source. The field
-     * renders empty instead, and an empty submit keeps the stored key (see
-     * keepSecret()).
-     */
-    public function generate_password_html($key, $data): string
-    {
-        if (!in_array($key, self::SECRET_FIELDS, true)) {
-            return parent::generate_password_html($key, $data);
-        }
-
-        $stored = (string) $this->get_option($key);
-
-        // Stops the browser from autofilling the admin's own login password here.
-        $data['custom_attributes']['autocomplete'] = 'new-password';
-
-        if ($stored !== '') {
-            $data['placeholder'] = 'Saved. Leave empty to keep the current key.';
-
-            // An empty field is the normal state now, so the browser must not block the submit.
-            unset($data['custom_attributes']['required']);
-        }
-
-        $this->settings[$key] = '';
-
-        try {
-            return parent::generate_password_html($key, $data);
-        } finally {
-            $this->settings[$key] = $stored;
-        }
-    }
-
-    /**
-     * Called by WC_Settings_API::process_admin_options() for the `proxy_domain` field.
-     * Stored as a bare host; an invalid value is rejected and the old one kept.
-     */
-    public function validate_proxy_domain_field($key, $value): string
-    {
-        $domain = WcGatewaySettings::normalizeDomain(is_scalar($value) ? (string) wp_unslash($value) : '');
-
-        if ($domain !== '' && filter_var($domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false && str_contains($domain, '.')) {
-            return $domain;
-        }
-
-        WC_Admin_Settings::add_error(
-            $domain === ''
-                ? 'Proxy domain is required.'
-                : sprintf('Proxy domain "%s" is not a valid host name.', esc_html($domain))
-        );
-
-        return (string) $this->get_option($key);
-    }
-
-    /**
-     * The shop key secret is used as-is; an empty submit keeps the stored one.
-     */
-    public function validate_shop_key_secret_field($key, $value): string
-    {
-        return $this->keepSecret($key, $value, 'Shop key secret', !ShopKey::isDefinedInConfig());
     }
 
     public function process_payment($order_id): array
@@ -219,8 +148,23 @@ final class PaymentGateway extends WC_Payment_Gateway
 
             $tagadaToken = $this->postedString($this->id . '-token');
 
-            // The proxy domain is not posted: no rotation, it comes from the settings.
-            return PaymentMethodFactory::fromSettings($this->gatewaySettings)->processPayment($order, $mode, ['tagadaToken' => $tagadaToken])->toArray();
+            // Headless, step one: the storefront places the order first
+            // (Store API /checkout, no token) and only then asks
+            // /card/frame-link for the order's card form. The order waits
+            // as pending; the token arrives with the pay-for-order call
+            // (Store API /checkout/{id}) and is charged right here.
+            if ($tagadaToken === '' && WC()->is_store_api_request() && !$order->is_paid()) {
+                $order->add_order_note('Order placed, waiting for the card details.');
+
+                // Not followed by the storefront: it opens the card form instead.
+                return ProcessPaymentResponse::success($order->get_checkout_payment_url())->toArray();
+            }
+
+            return PaymentMethodFactory::fromSettings($this->gatewaySettings)->processPayment($order, $mode, [
+                'tagadaToken' => $tagadaToken,
+                // Classic checkout only: the host of the iframe the token came from.
+                'proxyDomain' => $this->postedString($this->id . '-proxy'),
+            ])->toArray();
         } catch (PaymentProcessException $e) {
             $this->logger->error($e->getMessage(), [
                 'order_id' => $order->get_id(),
@@ -298,6 +242,7 @@ final class PaymentGateway extends WC_Payment_Gateway
             'isPaymentMethodAdvanced'     => $this->gatewaySettings->isPaymentMethodAdvanced(),
             'fields' => [
                 $this->id . '-token',//impera_tagada_pro_headless-token
+                $this->id . '-proxy',//impera_tagada_pro_headless-proxy
             ]
         ]);
     }
@@ -311,13 +256,13 @@ final class PaymentGateway extends WC_Payment_Gateway
             return;
         }
 
-        // Without the shop key there is no site token, and the proxy would
-        // refuse the form anyway.
+        // The current domain of the rotation, with the key the shop holds for
+        // it: without one there is no site token, and the proxy would refuse
+        // the form anyway.
         try {
             $proxyFullUrl = Utils::buildFullProxyUrl(
-                $this->gatewaySettings->getProxyDomain(),
-                $this->gatewaySettings->getMode(),
-                ShopKey::secret()
+                ImperaMain::resolve(DomainRotationService::class)->getCurrentlyUsedDomain(),
+                $this->gatewaySettings->getMode()
             );
         } catch (Throwable $e) {
             $this->logger->error('Card form: ' . $e->getMessage());
@@ -359,11 +304,6 @@ final class PaymentGateway extends WC_Payment_Gateway
         return $currencies === [] || in_array(get_woocommerce_currency(), $currencies, true);
     }
 
-    private function hasProxyDomain(): bool
-    {
-        return $this->gatewaySettings->getProxyDomain() !== '';
-    }
-
     /**
      * @return string[]
      */
@@ -379,57 +319,12 @@ final class PaymentGateway extends WC_Payment_Gateway
         }
 
         if (!ShopKey::isConfigured()) {
-            $problems[] = 'The shop key is not set: issue one on the Tagada proxy ("Shop keys") and enter its id and secret.';
-        }
-
-        if (!$this->hasProxyDomain()) {
-            $problems[] = 'The proxy domain is not set.';
+            $problems[] = sprintf(
+                'The proxy domain pool has no active domain with a shop key: add one on the plugin <a href="%s">settings page</a> with the key issued for this shop on that proxy ("Shop keys").',
+                esc_url(admin_url('admin.php?page=' . $this->config->slug))
+            );
         }
 
         return $problems;
-    }
-
-    /**
-     * With the key in wp-config.php the field is dead weight: the screen has
-     * to say which value is actually used.
-     */
-    private function adjustSharedKeyField(): void
-    {
-        if (!isset($this->form_fields['shop_key_secret']) || !ShopKey::isDefinedInConfig()) {
-            return;
-        }
-
-        $field = &$this->form_fields['shop_key_secret'];
-
-        $field['title']       = 'Shop key secret';
-        $field['description'] = sprintf(
-            'Set in wp-config.php as <code>%s</code>; this field is ignored.',
-            esc_html($this->config->constantName('secret'))
-        );
-    }
-
-    /**
-     * Keys are used as-is, so only trimmed (validate_password_field) - a
-     * sanitize_text_field() would silently strip characters from a secret.
-     *
-     * The field is rendered empty, so an empty submit means "unchanged" and
-     * keeps the stored key. It is an error only when there is no key at all.
-     */
-    private function keepSecret(string $key, mixed $value, string $label, bool $required): string
-    {
-        $clean = $this->validate_password_field($key, $value);
-
-        if ($clean !== '') {
-            return $clean;
-        }
-
-        // Still the stored value here: process_admin_options() overwrites it only after this returns.
-        $stored = (string) $this->get_option($key);
-
-        if ($stored === '' && $required) {
-            WC_Admin_Settings::add_error(sprintf('%s is required.', $label));
-        }
-
-        return $stored;
     }
 }

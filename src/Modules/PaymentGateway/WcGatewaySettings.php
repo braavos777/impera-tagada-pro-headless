@@ -50,15 +50,6 @@ final class WcGatewaySettings
         $this->settings = [];
     }
 
-    /**
-     * The proxy host as stored by PaymentGateway::validate_proxy_domain_field(),
-     * normalized again in case the row was written some other way.
-     */
-    public function getProxyDomain(): string
-    {
-        return self::normalizeDomain((string) $this->get('proxy_domain', ''));
-    }
-
     public function isTestMode(): bool
     {
         return $this->get('test_mode') === 'yes';
@@ -74,7 +65,7 @@ final class WcGatewaySettings
 
     /**
      * Bare lowercase host: no scheme, no path, no trailing slash.
-     * The stored setting and a domain posted from the checkout are compared in this shape.
+     * The domain pool and a domain posted from the checkout are compared in this shape.
      */
     public static function normalizeDomain(string $domain): string
     {

@@ -7,7 +7,9 @@ namespace ImperaTagadaProHeadless\Core;
 use ImperaTagadaProHeadless\Core\Config\PluginConfig;
 use ImperaTagadaProHeadless\Core\Contract\LoggerInterface;
 use ImperaTagadaProHeadless\Core\Contract\ProviderInterface;
+use ImperaTagadaProHeadless\Modules\AdminPage\AdminPageProvider;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\GatewayProvider;
+use ImperaTagadaProHeadless\Modules\ProxyManager\ProxyManagerProvider;
 use ImperaTagadaProHeadless\Modules\RestLogger\RestLoggerProvider;
 use ImperaTagadaProHeadless\Modules\Test\TestProvider;
 use ImperaTagadaProHeadless\Modules\Woocommerce\WooProvider;
@@ -42,6 +44,8 @@ final class ImperaMain
     private const PROVIDERS = [
         CoreProvider::class,
         RestLoggerProvider::class,
+        ProxyManagerProvider::class,
+        AdminPageProvider::class,
         WooProvider::class,
         GatewayProvider::class,
         TestProvider::class,

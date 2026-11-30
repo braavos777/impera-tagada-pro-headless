@@ -6,9 +6,9 @@
 
     const settings = imperaData.imperaTagadaProHeadless;
 
-    // Named the way PaymentGateway::payment_fields() names it. The proxy domain
-    // is not posted: there is no rotation, the gateway reads it from its settings.
+    // Named the way PaymentGateway::payment_fields() names them.
     const tokenField = `${settings.gatewayId}-token`;
+    const proxyField = `${settings.gatewayId}-proxy`;
     const containerId = settings.frameId.replace(/-area$/, '-credit-form-container');
 
     const Helper = {
@@ -99,10 +99,13 @@
     //Bridge======================================
     // WooCommerce re-renders the payment block (and so replaces the iframe) on every
     // updated_checkout: each new iframe sends its own "ready" and needs a new bridge.
-    // The allowed origins are read from the iframe's src at that moment, so the
-    // check always matches the frame that is actually on the page.
+    // The proxy origin is read from the iframe at that moment, not from page-load
+    // data: domain rotation may have handed the re-rendered iframe another domain.
     let bridge = null;
     let connectedFrame = null;
+    // Host the connected iframe was loaded from, as the rotation pool holds it
+    // ("proxy.com" or "www.proxy.com", no scheme) - not the post-redirect origin.
+    let connectedDomain = '';
 
     // The origin the iframe ends up on after a redirect between "host" and "www.host".
     const frameOrigins = (src) => {
@@ -138,6 +141,7 @@
         }
 
         connectedFrame = frame;
+        connectedDomain = new URL(frame.src, window.location.href).host;
         return true;
     };
 
@@ -149,6 +153,9 @@
         }
 
         bridge = next;
+
+        // Pinned per bridge: the next updated_checkout may connect another domain.
+        const proxyDomain = connectedDomain;
 
         bridge.on('resize', ({scrollHeight}) => {
             $(`#${settings.frameId}`).attr('height', scrollHeight + 20);
@@ -177,6 +184,7 @@
                 return;
             }
             impera_checkout_form.find(`[name="${tokenField}"]`).val(tagadaToken);
+            impera_checkout_form.find(`[name="${proxyField}"]`).val(proxyDomain);
             impera_checkout_form.removeClass('processing').unblock();
             impera_checkout_form.submit();
         });

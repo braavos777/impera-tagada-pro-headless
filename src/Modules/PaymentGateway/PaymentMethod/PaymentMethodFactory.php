@@ -14,6 +14,7 @@ use ImperaTagadaProHeadless\Modules\PaymentGateway\PaymentMethod\Enums\PaymentMe
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Proxy\ProxyClient;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\ApplyPaymentResult;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\WcGatewaySettings;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
 
 final class PaymentMethodFactory
 {
@@ -39,7 +40,8 @@ final class PaymentMethodFactory
                 ImperaMain::config(),
                 ImperaMain::resolve(ProxyClient::class),
                 ImperaMain::resolve(ApplyPaymentResult::class),
-                ImperaMain::logger()
+                ImperaMain::logger(),
+                ImperaMain::resolve(WpDbDomainRepository::class)
             ),
             // A stale setting must not become an UnhandledMatchError at checkout.
             PaymentMethod::REDIRECT => throw new PaymentProcessException(

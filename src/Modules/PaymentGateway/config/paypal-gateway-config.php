@@ -13,15 +13,13 @@ return [
             'description' => '',
             'default'     => 'no',
         ],
-        'proxy_domain'          => [
-            'title'       => 'Proxy domain <sup style="color: red">*</sup>',
-            'type'        => 'text',
-            'description' => 'Domain of the proxy site running impera-tagada-gateway, without https://, e.g. proxy.example.com. The card form is loaded from it and payments are captured through it.',
-            'default'     => '',
-            'placeholder' => 'proxy.example.com',
-            'custom_attributes' => [
-                'required'  => 'required'
-            ],
+        'proxy_domains'         => [
+            'title'       => 'Proxy domains',
+            'type'        => 'title',
+            'description' => sprintf(
+                'The card form is loaded from, and payments are captured through, a rotating pool of proxy domains. Each domain carries the shop key issued for this shop on that proxy ("Shop keys"). <a href="%s">Manage the proxy domains</a>.',
+                esc_url(admin_url('admin.php?page=' . \ImperaTagadaProHeadless\Core\ImperaMain::config()->slug))
+            ),
         ],
         'title'                 => [
             'title'       => 'Title',
@@ -56,19 +54,6 @@ return [
             'type'        => 'checkbox',
             'description' => 'Every payment is sent to the proxy with mode=test. Turn it off for real payments.',
             'default'     => 'no',
-        ],
-        'shop_key_id'           => [
-            'title'       => 'Shop key id <sup style="color: red">*</sup>',
-            'type'        => 'text',
-            'description' => 'Issued for this shop on the Tagada proxy ("Shop keys"). A wp-config constant overrides this field.',
-            'default'     => '',
-            'placeholder' => 'mk_…',
-        ],
-        'shop_key_secret'       => [
-            'title'       => 'Shop key secret <sup style="color: red">*</sup>',
-            'type'        => 'password',
-            'description' => 'Shown once when the key is issued. Signs every request to the proxy and verifies every payment it reports back.',
-            'default'     => '',
         ],
         'card_icons' => array(
             'type' => 'multiselect',

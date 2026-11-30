@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Impera Tagada Pro Headless
- * Description: Tagada checkout through a proxy domain, for WooCommerce.
+ * Description: Tagada checkout through a rotating pool of proxy domains, for WooCommerce.
  * Author: Impera
  * Author URI:
  * Version: 1.1.1
@@ -51,6 +51,7 @@ add_action('before_woocommerce_init', static function () {
 use ImperaTagadaProHeadless\Core\Config\PluginConfig;
 use ImperaTagadaProHeadless\Core\CoreSetupPlugin;
 use ImperaTagadaProHeadless\Core\ImperaMain;
+use ImperaTagadaProHeadless\Migration\Migration;
 
 
 $imperaTagadaProHeadlessConfig = new PluginConfig(
@@ -62,7 +63,9 @@ $imperaTagadaProHeadlessConfig = new PluginConfig(
     restNamespace:       'impera-tagada-pro-headless/v1',
     viewPath:            plugin_dir_path(__FILE__) . 'templates',
     keyPrefix:           '_impera_tagada_pro_headless',
+    tableName:           'impera_tagada_pro_headless_domain_proxy',
     gatewayId:           'impera_tagada_pro_headless',
+    adminMenuTitle:      'Impera Tagada Headless Domain Proxy',
     repoUrl:             'https://github.com/braavos777/impera-tagada-pro-headless/',
     availableCurrencies: ['AUD', 'BRL', 'CAD', 'MXN', 'NZD', 'HKD', 'SGD', 'USD', 'EUR', 'JPY', 'TRY', 'NOK', 'CZK', 'DKK', 'HUF', 'ILS', 'MYR', 'PHP', 'PLN', 'SEK', 'CHF', 'TWD', 'THB', 'GBP', 'RMB', 'RUB', 'INR'],
     proxyRestNamespace:  'impera-tagada-gateway/v1',
@@ -79,6 +82,9 @@ $coreSetup = new CoreSetupPlugin($imperaTagadaProHeadlessConfig);
 register_activation_hook(__FILE__, [$coreSetup, 'activation']);
 register_deactivation_hook(__FILE__, [$coreSetup, 'deactivation']);
 register_uninstall_hook(__FILE__, [CoreSetupPlugin::class, 'uninstall']);
+
+// Runs DB migrations after a plugin update (activation hook does not fire on updates).
+add_action('plugins_loaded', [Migration::class, 'maybeUpgrade']);
 
 /**
  * RUNNING THE PLUGIN

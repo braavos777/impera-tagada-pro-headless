@@ -20,8 +20,8 @@ interface PaymentMethodInterface
     public function method(): PaymentMethod;
 
     /**
-     * Starts the payment for an order. The proxy domain is not passed in: there
-     * is no rotation here, so it always comes from the gateway settings.
+     * Starts the payment for an order. $externalData carries what the browser
+     * posted (tagadaToken, proxyDomain) - untrusted, checked by the flow.
      *
      * @throws PaymentProcessException When the payment cannot be started; its message is shown to the customer.
      */

@@ -8,16 +8,16 @@ declare(strict_types=1);
 namespace ImperaTagadaProHeadless\Core\Support;
 
 use ImperaTagadaProHeadless\Core\ImperaMain;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\Domain;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
+use WeakMap;
 use WP_REST_Request;
 
 /**
- * This shop's own key for the Tagada proxy: a key id and a secret, issued on
- * the proxy's "Shop keys" page for this shop only - without it the gateway
- * is not offered at all.
- *
- * Source: the wp-config constants <PREFIX>_KEY_ID / <PREFIX>_SECRET
- * (PluginConfig::constantName('key_id' / 'secret')) when defined, otherwise
- * the gateway settings fields shop_key_id / shop_key_secret.
+ * This shop's keys for the Tagada proxies. Every proxy domain in the pool is
+ * its own proxy install with its own shop key registry, so every domain
+ * carries the key id and secret issued on THAT proxy ("Shop keys") for this
+ * shop - a key of one proxy is worthless on another.
  *
  * Signature protocol v1 - must match SignedRequest on the proxy byte for byte:
  * headers X-Key-Id, X-Timestamp, X-Request-Id, X-Signature, where the signature
@@ -32,44 +32,21 @@ final class ShopKey
 
     public const MAX_SKEW = 300;
 
-    public static function keyId(): string
-    {
-        $constant = ImperaMain::config()->constantName('key_id');
+    /** @var WeakMap<WP_REST_Request, Domain>|null */
+    private static ?WeakMap $verified = null;
 
-        if (defined($constant) && trim((string) constant($constant)) !== '') {
-            return trim((string) constant($constant));
-        }
-
-        return trim((string) (self::settings()['shop_key_id'] ?? ''));
-    }
-
-    public static function secret(): string
-    {
-        $constant = ImperaMain::config()->constantName('secret');
-
-        if (defined($constant) && trim((string) constant($constant)) !== '') {
-            return trim((string) constant($constant));
-        }
-
-        return trim((string) (self::settings()['shop_key_secret'] ?? ''));
-    }
-
-    public static function isDefinedInConfig(): bool
-    {
-        $constant = ImperaMain::config()->constantName('secret');
-
-        return defined($constant) && trim((string) constant($constant)) !== '';
-    }
-
+    /**
+     * Whether the pool can serve a payment at all: an active domain with a key.
+     */
     public static function isConfigured(): bool
     {
-        return preg_match('/^mk_[a-f0-9]{16}$/', self::keyId()) === 1 && strlen(self::secret()) >= 32;
+        return self::repository()->hasUsableDomain();
     }
 
     /**
      * @return array<string, string>
      */
-    public static function headers(string $method, string $route, string $body): array
+    public static function headers(Domain $domain, string $method, string $route, string $body): array
     {
         $timestamp = (string) time();
         $requestId = wp_generate_uuid4();
@@ -77,66 +54,82 @@ final class ShopKey
         return [
             'Content-Type' => 'application/json',
             'Accept'       => 'application/json',
-            'X-Key-Id'     => self::keyId(),
+            'X-Key-Id'     => (string) $domain->getKeyId(),
             'X-Timestamp'  => $timestamp,
             'X-Request-Id' => $requestId,
-            'X-Signature'  => self::sign($method, $route, $timestamp, $requestId, $body),
+            'X-Signature'  => self::sign($domain->secret(), $method, $route, $timestamp, $requestId, $body),
         ];
     }
 
     /**
-     * An answer of the proxy: X-Signature over the exact body, our secret.
+     * An answer of the proxy: X-Signature over the exact body, that domain's secret.
      */
-    public static function isValidAnswer(string $body, string $signature): bool
+    public static function isValidAnswer(Domain $domain, string $body, string $signature): bool
     {
-        return self::isConfigured()
+        return $domain->hasKey()
             && $signature !== ''
-            && hash_equals(hash_hmac('sha256', $body, self::secret()), $signature);
+            && hash_equals(hash_hmac('sha256', $body, $domain->secret()), $signature);
     }
 
     /**
-     * A push from the proxy: our own key id, a fresh timestamp, the signature
-     * over the raw body, and a request id not seen before.
+     * A push from a proxy: the key id of a domain in the pool, a fresh
+     * timestamp, the signature over the raw body under that domain's secret,
+     * and a request id not seen before. Returns the domain whose key signed it.
+     *
+     * Any domain status: a domain blocked after it took a payment still
+     * reports on that payment.
      */
-    public static function verify(WP_REST_Request $request): bool
+    public static function verify(WP_REST_Request $request): ?Domain
     {
-        if (!self::isConfigured()) {
-            return false;
-        }
-
         $keyId     = trim((string) $request->get_header('X-Key-Id'));
         $timestamp = trim((string) $request->get_header('X-Timestamp'));
         $requestId = trim((string) $request->get_header('X-Request-Id'));
         $signature = trim((string) $request->get_header('X-Signature'));
 
         if (
-            !hash_equals(self::keyId(), $keyId)
-            || preg_match('/^\d{9,11}$/', $timestamp) !== 1
+            preg_match('/^\d{9,11}$/', $timestamp) !== 1
             || abs(time() - (int) $timestamp) > self::MAX_SKEW
             || preg_match('/^[A-Za-z0-9-]{16,64}$/', $requestId) !== 1
             || $signature === ''
         ) {
-            return false;
+            return null;
         }
 
-        $expected = self::sign($request->get_method(), $request->get_route(), $timestamp, $requestId, (string) $request->get_body());
+        $domain = self::repository()->findByKeyId($keyId);
+
+        if ($domain === null || !$domain->hasKey() || !hash_equals((string) $domain->getKeyId(), $keyId)) {
+            return null;
+        }
+
+        $expected = self::sign($domain->secret(), $request->get_method(), $request->get_route(), $timestamp, $requestId, (string) $request->get_body());
 
         if (!hash_equals($expected, $signature)) {
-            return false;
+            return null;
         }
 
         $replayKey = ltrim(ImperaMain::config()->keyPrefix, '_') . '_rid_' . md5($keyId . '|' . $requestId);
 
         if (get_transient($replayKey) !== false) {
-            return false;
+            return null;
         }
 
         set_transient($replayKey, 1, 2 * self::MAX_SKEW + 60);
 
-        return true;
+        self::$verified ??= new WeakMap();
+        self::$verified[$request] = $domain;
+
+        return $domain;
     }
 
-    public static function sign(string $method, string $route, string $timestamp, string $requestId, string $body): string
+    /**
+     * The domain whose key verify() accepted for this very request.
+     */
+    public static function verifiedDomain(WP_REST_Request $request): ?Domain
+    {
+        return self::$verified[$request] ?? null;
+    }
+
+    public static function sign(string $secret, string $method, string $route, string $timestamp, string $requestId, string $body): string
     {
         $payload = implode("\n", [
             self::VERSION,
@@ -147,13 +140,11 @@ final class ShopKey
             hash('sha256', $body),
         ]);
 
-        return hash_hmac('sha256', $payload, self::secret());
+        return hash_hmac('sha256', $payload, $secret);
     }
 
-    private static function settings(): array
+    private static function repository(): WpDbDomainRepository
     {
-        $settings = get_option('woocommerce_' . ImperaMain::config()->gatewayId . '_settings', []);
-
-        return is_array($settings) ? $settings : [];
+        return ImperaMain::resolve(WpDbDomainRepository::class);
     }
 }

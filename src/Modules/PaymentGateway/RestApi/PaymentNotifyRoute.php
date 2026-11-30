@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace ImperaTagadaProHeadless\Modules\PaymentGateway\RestApi;
 
+use ImperaTagadaProHeadless\Core\Config\MetaKey;
 use ImperaTagadaProHeadless\Core\ImperaMain;
 use ImperaTagadaProHeadless\Core\RestApi\Action;
 use ImperaTagadaProHeadless\Core\RestApi\Contract\AbstractRoute;
@@ -25,7 +26,8 @@ use WP_REST_Response;
  * after re-reading the payment from Tagada.
  *
  * Server-to-server, so the nonce check is replaced by the proxy's v1
- * signature with this shop's own key (ShopKey::verify).
+ * signature with the key this shop holds for that proxy (ShopKey::verify),
+ * and the order must have been paid through that very proxy domain.
  * The body is the proxy's PaymentResponse plus `event`; the proxy addresses
  * it as ?rest_route=<restNamespace>/payment/notify on the shop's host.
  *
@@ -79,6 +81,16 @@ final class PaymentNotifyRoute extends AbstractRoute
             return new WP_REST_Response(['received' => false, 'error_message' => 'Unknown order.'], 404);
         }
 
+        // A key of one proxy speaks only for the orders paid through it.
+        $signer = ShopKey::verifiedDomain($request);
+        $paidOn = (string) $order->get_meta(ImperaMain::config()->meta(MetaKey::ProxyDomain));
+
+        if ($signer === null || $paidOn === '' || !hash_equals($paidOn, (string) $signer->getDomain())) {
+            $logger->error(sprintf('Proxy push refused: signed by the key of %s, the order is on %s | %s', $signer?->getDomain() ?? '-', $paidOn !== '' ? $paidOn : '-', $ids));
+
+            return new WP_REST_Response(['received' => false, 'error_message' => 'The order was not paid through this proxy.'], 403);
+        }
+
         // Everything else - the attempt, the payment, the mode, the currency,
         // the amount - is checked by PaymentResultValidator inside
         // ApplyPaymentResult before anything is written; a late pending or
@@ -104,18 +116,18 @@ final class PaymentNotifyRoute extends AbstractRoute
     }
 
     /**
-     * The proxy's push, signed with this shop's own key (protocol v1 -
-     * ShopKey::verify: key id, fresh timestamp, signature over the raw body,
-     * an unused request id).
+     * The proxy's push, signed with the key of a domain in the pool
+     * (protocol v1 - ShopKey::verify: key id, fresh timestamp, signature over
+     * the raw body, an unused request id).
      */
     public function globalPermissionMiddleware(): array
     {
         return [
             static function (WP_REST_Request $request, callable $next) {
-                if (!ShopKey::verify($request)) {
+                if (ShopKey::verify($request) === null) {
                     ImperaMain::logger()->error(sprintf(
                         'Proxy push refused: %s | ip=%s route=%s',
-                        ShopKey::isConfigured() ? 'bad signature, key, timestamp or a replay' : 'no shop key configured',
+                        'unknown key, bad signature or timestamp, or a replay',
                         self::ip(),
                         $request->get_route()
                     ));

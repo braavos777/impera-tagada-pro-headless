@@ -61,7 +61,7 @@ final class ApplyPaymentResult
 
     /**
      * @param (callable(string $domain, float $amount): void)|null $countTurnover
-     *        the proxy domain rotation, where the shop rotates its proxies
+     *        the proxy domain rotation (DomainRotationService::paymentProcess)
      */
     public function __construct(
         private readonly PluginConfig $config,

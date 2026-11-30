@@ -12,12 +12,13 @@ use ImperaTagadaProHeadless\Core\Contract\LoggerInterface;
 use ImperaTagadaProHeadless\Core\Support\ShopKey;
 use ImperaTagadaProHeadless\Core\Support\Utils;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\ProxyRequestException;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
 
 /**
  * The only place that talks to the proxy plugin (impera-tagada-gateway).
  *
- * Every call is a signed server-to-server POST with this shop's own key
- * (ShopKey, protocol v1): X-Key-Id, X-Timestamp, X-Request-Id and
+ * Every call is a signed server-to-server POST with the key this shop holds
+ * for THAT proxy domain (its row in the pool; ShopKey, protocol v1): X-Key-Id, X-Timestamp, X-Request-Id and
  * X-Signature over method, route, timestamp, request id and the body hash.
  * The body is encoded once and that very string is both signed and sent: the
  * proxy checks the bytes it received, and a second encoding may escape them
@@ -27,7 +28,7 @@ use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\ProxyRequestExcept
  * that same shop, and a shop missing from its allowed domains gets 403.
  *
  * A 2xx answer must carry X-Signature over its body (the proxy signs with
- * this shop's secret). Errors are read without it: WordPress's own 401/403 are
+ * that domain's secret). Errors are read without it: WordPress's own 401/403 are
  * never signed, and their code is what the log needs.
  *
  * Addressed through ?rest_route= so it works whatever the proxy's permalinks.
@@ -47,6 +48,7 @@ final class ProxyClient
     public function __construct(
         private readonly PluginConfig $config,
         private readonly LoggerInterface $logger,
+        private readonly WpDbDomainRepository $domains,
     ) {
     }
 
@@ -90,8 +92,13 @@ final class ProxyClient
             throw new ProxyRequestException('The proxy client is not configured: domain or proxy namespace is missing.');
         }
 
-        if (!ShopKey::isConfigured()) {
-            throw new ProxyRequestException('The shop key for the proxy is not configured.');
+        // Any status: an order keeps talking to the proxy that took its payment.
+        $domain = $this->domains->findByDomain($proxyDomain);
+
+        if ($domain === null || !$domain->hasKey()) {
+            $this->logger->error(sprintf('No shop key for proxy %s | route=%s', $proxyDomain, $route));
+
+            throw new ProxyRequestException(sprintf('The proxy domain %s is not in the pool or has no shop key.', $proxyDomain));
         }
 
         $url  = $this->endpoint($proxyDomain, $route);
@@ -105,7 +112,7 @@ final class ProxyClient
         $response = wp_remote_post($url, [
             'timeout'     => self::TIMEOUT,
             'redirection' => 0,
-            'headers'     => ShopKey::headers('POST', '/' . trim($this->config->proxyRestNamespace, '/') . $route, $body),
+            'headers'     => ShopKey::headers($domain, 'POST', '/' . trim($this->config->proxyRestNamespace, '/') . $route, $body),
             'body'        => $body,
         ]);
 
@@ -122,7 +129,7 @@ final class ProxyClient
         $status  = (int) wp_remote_retrieve_response_code($response);
         $raw     = (string) wp_remote_retrieve_body($response);
         $decoded = json_decode($raw, true) ?: null;
-        $signed  = ShopKey::isValidAnswer($raw, (string) wp_remote_retrieve_header($response, self::SIGNATURE_HEADER));
+        $signed  = ShopKey::isValidAnswer($domain, $raw, (string) wp_remote_retrieve_header($response, self::SIGNATURE_HEADER));
 
         if ($status < 200 || $status >= 300) {
             // Our own routes answer error_code/error_message, WP's permission

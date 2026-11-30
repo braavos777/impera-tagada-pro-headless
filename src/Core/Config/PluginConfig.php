@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace ImperaTagadaProHeadless\Core\Config;
 
+use wpdb;
+
 /**
  * Every value that differs between one gateway plugin and the next.
  *
@@ -19,6 +21,7 @@ final readonly class PluginConfig
 {
     /**
      * @param string $keyPrefix          Leading-underscore prefix for meta and option keys, e.g. '_impera_tagada_pro_headless'.
+     * @param string $tableName          Proxy domain pool table, without the wpdb prefix.
      * @param string[] $availableCurrencies
      * @param string $proxyRestNamespace REST namespace of the proxy plugin this gateway talks to,
      *                                   e.g. 'impera-tagada-gateway/v1' (see Modules\PaymentGateway\ProxyClient).
@@ -32,7 +35,9 @@ final readonly class PluginConfig
         public string $restNamespace,
         public string $viewPath,
         public string $keyPrefix,
+        public string $tableName,
         public string $gatewayId,
+        public string $adminMenuTitle,
         public string $repoUrl,
         public array $availableCurrencies = [],
         public string $proxyRestNamespace = '',
@@ -70,6 +75,11 @@ final readonly class PluginConfig
     public function constantName(string $suffix): string
     {
         return strtoupper(ltrim($this->keyPrefix, '_') . '_' . ltrim($suffix, '_'));
+    }
+
+    public function table(wpdb $wpdb): string
+    {
+        return $wpdb->prefix . $this->tableName;
     }
 
     /**

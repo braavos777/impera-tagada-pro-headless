@@ -11,6 +11,7 @@ use Countable;
 use WP_REST_Request;
 use InvalidArgumentException;
 use RuntimeException;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\Domain;
 
 final class Utils
 {
@@ -210,11 +211,11 @@ final class Utils
     }
 
     /**
-     * URL of the card form iframe on the proxy. $mode is 'test' or 'live' and
-     * comes from the gateway settings only - never from the request.
+     * URL of the card form iframe on the proxy domain $domain. $mode is 'test'
+     * or 'live' and comes from the gateway settings only - never from the request.
      *
      * The shop's domain is not in it: the proxy gets "token" - an HMAC of the
-     * domain under a key derived from this shop's own secret (ShopKey) - and
+     * domain under a key derived from the secret this proxy issued (ShopKey) - and
      * finds the shop by computing the same token for every active shop key
      * (SignedRequest::resolveSiteToken on the proxy).
      *
@@ -223,15 +224,16 @@ final class Utils
      * form (no frame-ancestors - it would show the domain in the browser), so
      * the same link serves the classic checkout and a headless storefront.
      *
-     * @throws RuntimeException when the shop key is not configured.
+     * @throws RuntimeException when the domain has no shop key.
      */
-    public static function buildFullProxyUrl(string $proxyDomain, string $mode, string $sharedKey): string
+    public static function buildFullProxyUrl(Domain $domain, string $mode): string
     {
-        if ($sharedKey === '' || !ShopKey::isConfigured()) {
-            throw new RuntimeException('The shop key for the proxy is not configured.');
+        if (!$domain->hasKey()) {
+            throw new RuntimeException(sprintf('The proxy domain %s has no shop key.', $domain->getDomain()));
         }
 
-        $baseUrl = self::buildDomain($proxyDomain);
+        $sharedKey = $domain->secret();
+        $baseUrl   = self::buildDomain((string) $domain->getDomain());
 
         $payload =  [
             'payment_method'       => 'tagada',

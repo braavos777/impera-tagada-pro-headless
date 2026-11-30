@@ -9,6 +9,9 @@ namespace ImperaTagadaProHeadless\Modules\PaymentGateway\Support;
 
 use ImperaTagadaProHeadless\Core\ImperaMain;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\PaymentProcessException;
+use ImperaTagadaProHeadless\Modules\PaymentGateway\WcGatewaySettings;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\Domain;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
 use WC_Order;
 
 final class PaymentUtils
@@ -17,25 +20,62 @@ final class PaymentUtils
     public const MARKER_BUSY = 'BUSY';
 
 
+    /** RFC 1035: a host name is at most 253 characters. */
+    private const MAX_DOMAIN_LENGTH = 253;
+
     private const MAX_TOKEN_LENGTH = 4096;
 
     private const TOKEN_PATTERN = '#^[A-Za-z0-9._~+/=:-]+$#';
 
     /**
-     * The proxy domain comes from the gateway settings only - there is no
-     * rotation, so nothing about it is taken from the browser. is_available()
-     * already hides the method without one; this guards a payment that gets
-     * here anyway (a setting cleared mid-checkout).
+     * The proxy domain the card token was made on - the payment must go
+     * through that very proxy, with the key the shop holds for it.
      *
-     * @return string The configured domain, the one the payment goes through.
+     *  - $issued: the domain /card/frame-link stored on the order together with
+     *    the card form link (headless). Server-side, so it is trusted; it may
+     *    have been blocked since the link was issued and is still used - the
+     *    token belongs to it.
+     *  - $posted: the host of the checkout iframe sent by the browser (classic
+     *    checkout). Untrusted: only a domain in the pool and active passes.
+     *
+     * The customer gets the same message whatever the reason, so the response
+     * does not tell whether a guessed domain exists.
      */
-    public static function assertProxyDomain(WC_Order $order, string $configured): string
+    public static function assertProxyDomain(WC_Order $order, string $issued, string $posted, WpDbDomainRepository $repository): Domain
     {
-        if ($configured === '') {
-            self::rejectProxyDomain($order, 'No proxy domain is configured for the payment.', 'NPD');
+        $fromOrder  = $issued !== '';
+        $normalized = WcGatewaySettings::normalizeDomain($fromOrder ? $issued : $posted);
+
+        if ($normalized === '') {
+            self::rejectProxyDomain($order, 'No proxy domain was submitted with the payment.', 'NPD');
         }
 
-        return $configured;
+        $domain = strlen($normalized) <= self::MAX_DOMAIN_LENGTH
+            ? $repository->findByDomain($normalized)
+            : null;
+
+        if ($domain === null) {
+            self::rejectProxyDomain($order, sprintf(
+                'The proxy domain "%s" is not in the domain pool.',
+                self::forLog($normalized)
+            ), 'UPD');
+        }
+
+        if (!$fromOrder && !$domain->getIsActive()) {
+            self::rejectProxyDomain($order, sprintf(
+                'The submitted proxy domain "%s" is blocked.',
+                self::forLog($normalized)
+            ), 'IPD');
+        }
+
+        if (!$domain->hasKey()) {
+            self::rejectProxyDomain($order, sprintf(
+                'The proxy domain "%s" has no shop key.',
+                self::forLog($normalized)
+            ), 'NKY');
+        }
+
+        return $domain;
     }
 
     /**
@@ -97,6 +137,14 @@ final class PaymentUtils
         } finally {
             $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
         }
+    }
+
+    /**
+     * A browser-supplied value made safe for an order note and the log.
+     */
+    private static function forLog(string $value): string
+    {
+        return mb_substr((string) preg_replace('/[^a-z0-9.\-]/i', '?', $value), 0, 80);
     }
 
     private static function rejectProxyDomain(WC_Order $order, string $reason, string $marker): never

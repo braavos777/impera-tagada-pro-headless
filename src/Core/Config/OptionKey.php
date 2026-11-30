@@ -12,5 +12,7 @@ namespace ImperaTagadaProHeadless\Core\Config;
  */
 enum OptionKey: string
 {
-    case SharedKey = 'shared_key';
+    case RotateMode = 'rotate_mode';
+    case SharedKey  = 'shared_key';
+    case DbVersion  = 'db_version';
 }

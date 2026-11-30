@@ -16,6 +16,8 @@ use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\ApplyPaymentResult;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentReconciler;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentResultValidator;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Proxy\ProxyClient;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
+use ImperaTagadaProHeadless\Modules\ProxyManager\DomainRotationService;
 
 final class GatewayProvider implements ProviderInterface
 {
@@ -38,15 +40,17 @@ final class GatewayProvider implements ProviderInterface
 
         $container->singleton(ProxyClient::class, static fn (Container $container) => new ProxyClient(
             $container->get(PluginConfig::class),
-            $container->get(LoggerInterface::class)
+            $container->get(LoggerInterface::class),
+            $container->get(WpDbDomainRepository::class)
         ));
 
         // The one place a result changes an order: capture, push and status
-        // check alike. No proxy rotation in this plugin.
+        // check alike. A paid order counts towards its proxy domain's rotation.
         $container->singleton(ApplyPaymentResult::class, static fn (Container $container) => new ApplyPaymentResult(
             $container->get(PluginConfig::class),
             new PaymentResultValidator(),
-            $container->get(LoggerInterface::class)
+            $container->get(LoggerInterface::class),
+            static fn (string $domain, float $amount) => $container->get(DomainRotationService::class)->paymentProcess($domain, $amount)
         ));
 
         $container->singleton(PaymentReconciler::class, static fn (Container $container) => new PaymentReconciler(
@@ -65,7 +69,7 @@ final class GatewayProvider implements ProviderInterface
             return $gateways;
         });
 
-        // /payment/notify - the proxy's signed push.
+        // /payment/notify - the proxy's signed push; /card/frame-link - the order's card form.
         new RouteRegister();
 
         // Background checks of payments whose outcome is not known yet.

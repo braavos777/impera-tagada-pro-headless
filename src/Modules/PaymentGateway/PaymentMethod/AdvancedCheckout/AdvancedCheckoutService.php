@@ -25,6 +25,7 @@ use ImperaTagadaProHeadless\Modules\PaymentGateway\Support\PaymentUtils;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\ApplyPaymentResult;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentReconciler;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\WcGatewaySettings;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
 use WC_Order;
 
 /**
@@ -51,6 +52,7 @@ final class AdvancedCheckoutService implements PaymentMethodInterface
         private readonly ProxyClient $proxyClient,
         private readonly ApplyPaymentResult $applyPaymentResult,
         private readonly LoggerInterface $logger,
+        private readonly WpDbDomainRepository $domains,
     ) {
     }
 
@@ -61,15 +63,22 @@ final class AdvancedCheckoutService implements PaymentMethodInterface
 
     public function processPayment(WC_Order $order, string $mode, array $externalData = []): ProcessPaymentResponse
     {
+        $issuedDomain = (string) $order->get_meta($this->pluginConfig->meta(MetaKey::ProxyDomain));
+
         if ($order->is_paid()) {
             // The token never goes into a note or the log.
-            $order->add_order_note(sprintf('Payment requested again for a paid order (proxy %s); nothing charged.', $this->settings->getProxyDomain()));
+            $order->add_order_note(sprintf('Payment requested again for a paid order (proxy %s); nothing charged.', $issuedDomain !== '' ? $issuedDomain : '-'));
 
             return ProcessPaymentResponse::success($order->get_checkout_order_received_url());
         }
 
-        // No rotation here: the one proxy is the shop's own setting.
-        $proxyDomain = PaymentUtils::assertProxyDomain($order, $this->settings->getProxyDomain());
+        // The proxy the card form was loaded from: the classic checkout posts
+        // its iframe's host; a headless storefront posts nothing and the
+        // domain is the one /card/frame-link stored on the order with the link.
+        $postedDomain = (string) ($externalData['proxyDomain'] ?? '');
+        $hasFrameLink = (string) $order->get_meta($this->pluginConfig->meta(MetaKey::FrameUrl)) !== '';
+        $issuedDomain = $postedDomain === '' && $hasFrameLink ? $issuedDomain : '';
+        $proxyDomain  = (string) PaymentUtils::assertProxyDomain($order, $issuedDomain, $postedDomain, $this->domains)->getDomain();
         $tagadaToken = PaymentUtils::assertToken($order, (string) ($externalData['tagadaToken'] ?? ''));
 
         return PaymentUtils::withOrderLock($order, function () use ($order, $proxyDomain, $mode, $tagadaToken): ProcessPaymentResponse {
