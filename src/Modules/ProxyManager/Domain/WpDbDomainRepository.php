@@ -99,7 +99,7 @@ final class WpDbDomainRepository
     public function findLastUsed(): ?Domain
     {
         $row = $this->db->get_row(
-            "SELECT * FROM {$this->tableName} WHERE is_active = 1 ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1",
+            "SELECT * FROM {$this->tableName} WHERE is_active = 1 {$this->hasKeySql()} ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1",
             ARRAY_A
         );
 
@@ -110,7 +110,7 @@ final class WpDbDomainRepository
     {
 
         $row = $this->db->get_row(
-            $this->db->prepare("SELECT * FROM {$this->tableName} WHERE id > %d AND is_active = 1 ORDER BY id ASC LIMIT 1",
+            $this->db->prepare("SELECT * FROM {$this->tableName} WHERE id > %d AND is_active = 1 {$this->hasKeySql()} ORDER BY id ASC LIMIT 1",
                 $currentDomain->getId()),
             ARRAY_A
         );
@@ -123,7 +123,7 @@ final class WpDbDomainRepository
         if (!$row) {
 
             $row = $this->db->get_row(
-                "SELECT * FROM {$this->tableName} WHERE is_active = 1 ORDER BY id ASC LIMIT 1",
+                "SELECT * FROM {$this->tableName} WHERE is_active = 1 {$this->hasKeySql()} ORDER BY id ASC LIMIT 1",
                 ARRAY_A
             );
         }
@@ -224,6 +224,15 @@ final class WpDbDomainRepository
         return (int) $deletedCount;
     }
 
+
+    /**
+     * A domain without a shop key never becomes the current one: a payment
+     * through it could not be signed (contract v1, 3.3).
+     */
+    private function hasKeySql(): string
+    {
+        return "AND key_id <> '' AND secret_enc IS NOT NULL AND secret_enc <> ''";
+    }
 
     private function hydrateRow(?array $row): ?Domain
     {

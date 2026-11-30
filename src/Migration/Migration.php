@@ -7,8 +7,9 @@ namespace ImperaTagadaProHeadless\Migration;
 use ImperaTagadaProHeadless\Core\Config\OptionKey;
 use ImperaTagadaProHeadless\Core\Config\PluginConfig;
 use ImperaTagadaProHeadless\Core\ImperaMain;
-use ImperaTagadaProHeadless\Core\Support\SecretBox;
+use ImperaTagadaProHeadless\Core\ShopConnect\SecretBox;
 use ImperaTagadaProHeadless\Core\Support\Utils;
+use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\Domain;
 use ImperaTagadaProHeadless\Modules\ProxyManager\Enums\RotateMode;
 
 /**
@@ -121,7 +122,7 @@ final class Migration
                 $wpdb->insert($table, [
                     'domain'       => $domain,
                     'key_id'       => $keyId,
-                    'secret_enc'   => SecretBox::encrypt($secret),
+                    'secret_enc'   => SecretBox::encrypt($secret, Domain::SECRET_INFO),
                     'is_active'    => 1,
                     'last_used_at' => Utils::nowTime()->format('Y-m-d H:i:s'),
                 ]);

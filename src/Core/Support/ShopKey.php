@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace ImperaTagadaProHeadless\Core\Support;
 
 use ImperaTagadaProHeadless\Core\ImperaMain;
+use ImperaTagadaProHeadless\Core\ShopConnect\Signature;
 use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\Domain;
 use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
 use WeakMap;
@@ -16,21 +17,17 @@ use WP_REST_Request;
 /**
  * This shop's keys for the Tagada proxies. Every proxy domain in the pool is
  * its own proxy install with its own shop key registry, so every domain
- * carries the key id and secret issued on THAT proxy ("Shop keys") for this
- * shop - a key of one proxy is worthless on another.
+ * carries the key id and secret issued on THAT proxy - a key of one proxy is
+ * worthless on another. A domain gets into the pool only from a connection
+ * string issued for it (contract v1, 3.2).
  *
- * Signature protocol v1 - must match SignedRequest on the proxy byte for byte:
- * headers X-Key-Id, X-Timestamp, X-Request-Id, X-Signature, where the signature
- * is HMAC-SHA256 under the secret of
- *     "v1\n" METHOD "\n" rest_route "\n" timestamp "\n" request_id "\n" sha256_hex(body)
- * The body is encoded once and exactly those bytes are signed and sent. The
- * proxy's answers carry X-Signature = HMAC-SHA256(raw body, secret).
+ * Signature protocol v1 lives in Core\ShopConnect\Signature (a copy of
+ * admin-p/packages/shop-connect), byte for byte as SignedRequest on the proxy.
  */
 final class ShopKey
 {
-    public const VERSION = 'v1';
-
-    public const MAX_SKEW = 300;
+    /** Gateway code of the proxy (contract v1, 1): a connection string for another gateway is refused. */
+    public const GATEWAY = 'tagada';
 
     /** @var WeakMap<WP_REST_Request, Domain>|null */
     private static ?WeakMap $verified = null;
@@ -48,17 +45,7 @@ final class ShopKey
      */
     public static function headers(Domain $domain, string $method, string $route, string $body): array
     {
-        $timestamp = (string) time();
-        $requestId = wp_generate_uuid4();
-
-        return [
-            'Content-Type' => 'application/json',
-            'Accept'       => 'application/json',
-            'X-Key-Id'     => (string) $domain->getKeyId(),
-            'X-Timestamp'  => $timestamp,
-            'X-Request-Id' => $requestId,
-            'X-Signature'  => self::sign($domain->secret(), $method, $route, $timestamp, $requestId, $body),
-        ];
+        return Signature::headers((string) $domain->getKeyId(), $domain->secret(), $method, $route, $body, self::pluginTag());
     }
 
     /**
@@ -66,9 +53,7 @@ final class ShopKey
      */
     public static function isValidAnswer(Domain $domain, string $body, string $signature): bool
     {
-        return $domain->hasKey()
-            && $signature !== ''
-            && hash_equals(hash_hmac('sha256', $body, $domain->secret()), $signature);
+        return $domain->hasKey() && Signature::isValidAnswer($domain->secret(), $body, $signature);
     }
 
     /**
@@ -81,39 +66,34 @@ final class ShopKey
      */
     public static function verify(WP_REST_Request $request): ?Domain
     {
-        $keyId     = trim((string) $request->get_header('X-Key-Id'));
-        $timestamp = trim((string) $request->get_header('X-Timestamp'));
-        $requestId = trim((string) $request->get_header('X-Request-Id'));
-        $signature = trim((string) $request->get_header('X-Signature'));
+        $domain  = null;
+        $headers = [];
 
-        if (
-            preg_match('/^\d{9,11}$/', $timestamp) !== 1
-            || abs(time() - (int) $timestamp) > self::MAX_SKEW
-            || preg_match('/^[A-Za-z0-9-]{16,64}$/', $requestId) !== 1
-            || $signature === ''
-        ) {
+        foreach (['X-Key-Id', 'X-Timestamp', 'X-Request-Id', 'X-Signature'] as $name) {
+            $headers[$name] = (string) $request->get_header($name);
+        }
+
+        $keyId = Signature::verifyPush(
+            $headers,
+            $request->get_method(),
+            $request->get_route(),
+            (string) $request->get_body(),
+            static function (string $keyId) use (&$domain): string {
+                $domain = self::repository()->findByKeyId($keyId);
+
+                return $domain !== null && $domain->hasKey() ? $domain->secret() : '';
+            }
+        );
+
+        if ($keyId === null || $domain === null) {
             return null;
         }
 
-        $domain = self::repository()->findByKeyId($keyId);
+        $prefix = ltrim(ImperaMain::config()->keyPrefix, '_') . '_rid_';
 
-        if ($domain === null || !$domain->hasKey() || !hash_equals((string) $domain->getKeyId(), $keyId)) {
+        if (!Signature::checkReplay($prefix, $keyId, trim($headers['X-Request-Id']))) {
             return null;
         }
-
-        $expected = self::sign($domain->secret(), $request->get_method(), $request->get_route(), $timestamp, $requestId, (string) $request->get_body());
-
-        if (!hash_equals($expected, $signature)) {
-            return null;
-        }
-
-        $replayKey = ltrim(ImperaMain::config()->keyPrefix, '_') . '_rid_' . md5($keyId . '|' . $requestId);
-
-        if (get_transient($replayKey) !== false) {
-            return null;
-        }
-
-        set_transient($replayKey, 1, 2 * self::MAX_SKEW + 60);
 
         self::$verified ??= new WeakMap();
         self::$verified[$request] = $domain;
@@ -129,18 +109,14 @@ final class ShopKey
         return self::$verified[$request] ?? null;
     }
 
-    public static function sign(string $secret, string $method, string $route, string $timestamp, string $requestId, string $body): string
+    /**
+     * X-Impera-Plugin: "<plugin code>/<version>", for reference only (contract v1, 2.4).
+     */
+    public static function pluginTag(): string
     {
-        $payload = implode("\n", [
-            self::VERSION,
-            strtoupper($method),
-            $route,
-            $timestamp,
-            $requestId,
-            hash('sha256', $body),
-        ]);
+        $config = ImperaMain::config();
 
-        return hash_hmac('sha256', $payload, $secret);
+        return $config->slug . '/' . $config->version;
     }
 
     private static function repository(): WpDbDomainRepository

@@ -9,7 +9,9 @@ use ImperaTagadaProHeadless\Core\Contract\LoggerInterface;
 use ImperaTagadaProHeadless\Core\ImperaMain;
 use ImperaTagadaProHeadless\Core\RestApi\Action;
 use ImperaTagadaProHeadless\Core\RestApi\Contract\AbstractRoute;
+use ImperaTagadaProHeadless\Core\ShopConnect\ConnectionString;
 use ImperaTagadaProHeadless\Core\Support\ArrayUtil;
+use ImperaTagadaProHeadless\Core\Support\ShopKey;
 use ImperaTagadaProHeadless\Core\Support\Utils;
 use ImperaTagadaProHeadless\Modules\AdminPage\RestApi\Sanitizers\SaveDomainSanitizer;
 use ImperaTagadaProHeadless\Modules\AdminPage\RestApi\Validators\DeleteDomains;
@@ -22,6 +24,7 @@ use ImperaTagadaProHeadless\Modules\ProxyManager\RotateStrategy\RotationStrategy
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_Error;
+use InvalidArgumentException;
 use Throwable;
 
 class DomainRoute extends AbstractRoute
@@ -32,7 +35,7 @@ class DomainRoute extends AbstractRoute
     /**
      * White-listed keys allowed for domain configuration parameters.
      */
-    private const ALLOWED_DOMAIN_PARAMS = ['domain', 'key_id', 'secret', 'time_limit', 'payment_limit', 'amount_limit'];
+    private const ALLOWED_DOMAIN_PARAMS = ['connection', 'time_limit', 'payment_limit', 'amount_limit'];
 
     public function defineActions(): array
     {
@@ -103,7 +106,11 @@ class DomainRoute extends AbstractRoute
 
     public function create(WP_REST_Request $request): WP_REST_Response | WP_Error
     {
-        $params = self::trimKey(ArrayUtil::only($request->get_params(), self::ALLOWED_DOMAIN_PARAMS));
+        $params = self::withConnection(ArrayUtil::only($request->get_params(), self::ALLOWED_DOMAIN_PARAMS), true);
+
+        if ($params instanceof WP_Error) {
+            return $params;
+        }
 
         /**
          * @var WpDbDomainRepository $repository
@@ -172,7 +179,12 @@ class DomainRoute extends AbstractRoute
             return new WP_Error('domain_not_found', 'The domain entity you are trying to update does not exist.', ['status' => 404]);
         }
 
-        $params = self::trimKey(ArrayUtil::only($request->get_params(), self::ALLOWED_DOMAIN_PARAMS));
+        // Without a connection string the domain and its key stay as they are.
+        $params = self::withConnection(ArrayUtil::only($request->get_params(), self::ALLOWED_DOMAIN_PARAMS), false);
+
+        if ($params instanceof WP_Error) {
+            return $params;
+        }
 
         $keyId  = (string) ($params['key_id'] ?? '');
         $secret = (string) ($params['secret'] ?? '');
@@ -321,11 +333,31 @@ class DomainRoute extends AbstractRoute
      * Keys are used as-is: only trimmed, never run through a text sanitizer
      * that could silently drop characters from a secret.
      */
-    private static function trimKey(array $params): array
+    /**
+     * The proxy domain, its key id and secret come only from a connection
+     * string issued for this shop and this gateway (contract v1, 3.2).
+     */
+    private static function withConnection(array $params, bool $required): array|WP_Error
     {
-        foreach (['key_id', 'secret'] as $field) {
-            $params[$field] = is_scalar($params[$field] ?? null) ? trim((string) $params[$field]) : '';
+        $raw = is_scalar($params['connection'] ?? null) ? trim((string) $params['connection']) : '';
+
+        unset($params['connection'], $params['domain'], $params['key_id'], $params['secret']);
+
+        if ($raw === '') {
+            return $required
+                ? new WP_Error('connection_required', 'Paste the connection string issued for this shop on the proxy.', ['status' => 400])
+                : $params;
         }
+
+        try {
+            $connection = ConnectionString::parse($raw, ShopKey::GATEWAY);
+        } catch (InvalidArgumentException $e) {
+            return new WP_Error('connection_invalid', ConnectionString::message($e->getMessage()), ['status' => 400]);
+        }
+
+        $params['domain'] = $connection->host;
+        $params['key_id'] = $connection->keyId;
+        $params['secret'] = $connection->secret;
 
         return $params;
     }

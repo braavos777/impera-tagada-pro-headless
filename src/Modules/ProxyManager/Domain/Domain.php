@@ -7,7 +7,8 @@ namespace ImperaTagadaProHeadless\Modules\ProxyManager\Domain;
 use BadMethodCallException;
 use ArgumentCountError;
 use LogicException;
-use ImperaTagadaProHeadless\Core\Support\SecretBox;
+use ImperaTagadaProHeadless\Core\ShopConnect\ConnectionString;
+use ImperaTagadaProHeadless\Core\ShopConnect\SecretBox;
 use ImperaTagadaProHeadless\Core\Support\StringUtil;
 use ImperaTagadaProHeadless\Core\Support\Utils;
 
@@ -25,9 +26,12 @@ final class Domain
     public const DEFAULT_TIME_LIMIT    = 180;
 
     /** Key id format of the proxy's shop keys (MerchantRegistry). */
-    public const KEY_ID_PATTERN = '/^mk_[a-f0-9]{16}$/';
+    public const KEY_ID_PATTERN = ConnectionString::KEY_ID_PATTERN;
 
-    public const MIN_SECRET_LENGTH = 32;
+    public const MIN_SECRET_LENGTH = ConnectionString::MIN_SECRET_LENGTH;
+
+    /** Label of the at-rest encryption key (SecretBox): unchanged since 1.0.0, so stored secrets stay readable. */
+    public const SECRET_INFO = 'impera-tagada-pro-headless/shop-key-secret-v1';
 
     private array $fields = [
         'id'           => null,
@@ -95,7 +99,7 @@ final class Domain
      */
     public function secret(): string
     {
-        return SecretBox::decrypt($this->fields['secretEnc']);
+        return SecretBox::decrypt($this->fields['secretEnc'], self::SECRET_INFO);
     }
 
     /**
@@ -115,7 +119,7 @@ final class Domain
         $this->fields['keyId'] = $keyId;
 
         if ($secret !== '') {
-            $this->fields['secretEnc'] = SecretBox::encrypt($secret);
+            $this->fields['secretEnc'] = SecretBox::encrypt($secret, self::SECRET_INFO);
         }
     }
 

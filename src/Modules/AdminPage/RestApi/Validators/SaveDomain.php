@@ -9,7 +9,6 @@ declare(strict_types=1);
 namespace ImperaTagadaProHeadless\Modules\AdminPage\RestApi\Validators;
 
 use ImperaTagadaProHeadless\Core\RestApi\Contract\AbstractValidatorMiddleware;
-use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\Domain;
 use WP_REST_Request;
 
 final class SaveDomain extends AbstractValidatorMiddleware
@@ -21,23 +20,19 @@ final class SaveDomain extends AbstractValidatorMiddleware
         $method = $request->get_method();
         $rules = [];
 
-        // The key issued for this shop on that proxy ("Shop keys"). On an
-        // update an empty secret keeps the stored one.
-        $keyId  = self::stringType()->regex(Domain::KEY_ID_PATTERN);
-        $secret = self::stringType()->length(Domain::MIN_SECRET_LENGTH, 256)->noWhitespace();
+        // The proxy domain and its key come only from a connection string
+        // (contract v1, 3.2); DomainRoute parses it. On an update an empty
+        // one keeps the domain and its key.
+        $connection = self::stringType()->length(1, 2048);
 
         if ($method === 'POST') {
             $rules['id'] = self::intVal()->greaterThan(0);
-            $rules['domain'] = self::optional(self::stringType()->notEmpty()->domain());
-            $rules['key_id'] = self::optional($keyId);
-            $rules['secret'] = self::optional($secret);
+            $rules['connection'] = self::optional($connection);
             $rules['is_active'] = self::optional(self::boolVal());
         }
 
         if ($method === 'PUT') {
-            $rules['domain'] = self::stringType()->notEmpty()->domain();
-            $rules['key_id'] = $keyId;
-            $rules['secret'] = $secret;
+            $rules['connection'] = $connection;
         }
 
         $rules['time_limit']    = self::optional(self::intVal()->greaterThan(0));

@@ -18,8 +18,7 @@ class SaveDomainSanitizer extends AbstractSanitizationMiddleware
     {
 
         $rules = [
-            'domain' => 'text',
-            'key_id' => 'text',
+            'connection' => 'text',
             'time_limit' => 'int',
             'payment_limit' => 'int',
             'amount_limit' => 'float',

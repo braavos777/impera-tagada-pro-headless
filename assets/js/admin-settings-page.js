@@ -96,8 +96,7 @@ if(jQuery('#impera-domain-proxy').length){
                 this.currentDomain = {
                     id: null,
                     domain: null,
-                    key_id: '',
-                    secret: '',
+                    connection: '',
                     time_limit: null,
                     payment_limit: null,
                     amount_limit: null,
@@ -105,8 +104,9 @@ if(jQuery('#impera-domain-proxy').length){
                 this.showModal = true;
             },
             openEditModal(domain) {
-                // The secret never comes back from the server: empty keeps it.
-                this.currentDomain = { ...domain, secret: '', is_active: !!domain.is_active };
+                // The secret never comes back from the server; an empty
+                // connection string keeps the domain and its key.
+                this.currentDomain = { ...domain, connection: '', is_active: !!domain.is_active };
                 this.showModal = true;
             },
             async saveDomain() {

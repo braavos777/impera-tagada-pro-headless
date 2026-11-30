@@ -252,22 +252,18 @@
             <h3>{{ currentDomain?.id ? 'Edit Domain' : 'Add a new domain' }}</h3>
             <form @submit.prevent="saveDomain" class="impera-domain-form">
 
-                <!-- DOMAIN -->
-                <div class="impera-form-group">
+                <!-- DOMAIN: only from a connection string (contract v1, 3.2) -->
+                <div v-if="currentDomain?.id" class="impera-form-group">
                     <label class="impera-label">Domain</label>
-                    <input v-model="currentDomain.domain" type="text" class="impera-input" placeholder="proxy.example.com">
+                    <div><code>{{ currentDomain.domain }}</code> · key <code>{{ currentDomain.key_id || '—' }}</code></div>
                 </div>
 
-                <!-- SHOP KEY: issued for this shop on THAT proxy ("Shop keys") -->
+                <!-- CONNECTION STRING: issued for this shop on THAT proxy -->
                 <div class="impera-form-group">
-                    <label class="impera-label">Shop key id (issued on this proxy)</label>
-                    <input v-model="currentDomain.key_id" type="text" class="impera-input" placeholder="mk_0123456789abcdef" autocomplete="off">
-                </div>
-
-                <div class="impera-form-group">
-                    <label class="impera-label">Shop key secret</label>
-                    <input v-model="currentDomain.secret" type="password" class="impera-input" autocomplete="new-password"
-                           :placeholder="currentDomain?.id && currentDomain.has_secret ? 'Saved. Leave empty to keep the current secret.' : 'Shown once when the key is issued'">
+                    <label class="impera-label">{{ currentDomain?.id ? 'New connection string (only to replace the key)' : 'Connection string' }}</label>
+                    <textarea v-model="currentDomain.connection" class="impera-input" rows="3" autocomplete="off" spellcheck="false"
+                              placeholder="impera1.…"></textarea>
+                    <small>Issued for this shop on the proxy. It carries the proxy domain and its shop key; the secret is stored encrypted and never shown again.</small>
                 </div>
 
                 <!-- EXPIRATION -->
