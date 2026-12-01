@@ -62,6 +62,7 @@ final class ProxyPaymentResponse
         private readonly string $attemptId = '',
         private readonly string $mode = '',
         private readonly string $state = '',
+        private readonly int $refundedAmountMinor = 0,
     )
     {}
 
@@ -91,7 +92,17 @@ final class ProxyPaymentResponse
             attemptId:     (string) ArrayUtil::getValue($response, 'attempt_id', ''),
             mode:          (string) ArrayUtil::getValue($response, 'mode', ''),
             state:         (string) ArrayUtil::getValue($response, 'state', ''),
+            refundedAmountMinor: max(0, (int) ArrayUtil::getValue($response, 'refundedAmountMinor', 0)),
         );
+    }
+
+    /**
+     * What Tagada has given back of this payment so far, in minor units -
+     * every refund, wherever it was made (0 = none, or an older proxy).
+     */
+    public function getRefundedAmountMinor(): int
+    {
+        return $this->refundedAmountMinor;
     }
 
     public function getAttemptId(): string

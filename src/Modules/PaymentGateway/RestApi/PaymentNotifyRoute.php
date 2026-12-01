@@ -180,6 +180,10 @@ final class PaymentNotifyRoute extends AbstractRoute
             }
         }
 
+        if (array_key_exists('refundedAmountMinor', $body) && !(is_int($body['refundedAmountMinor']) && $body['refundedAmountMinor'] >= 0)) {
+            unset($body['refundedAmountMinor']);
+        }
+
         return $body;
     }
 

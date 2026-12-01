@@ -17,6 +17,9 @@ use ImperaTagadaProHeadless\Core\Support\View;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Hooks\AssetsRegister;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\PaymentProcessException;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\PaymentUnknownException;
+use ImperaTagadaProHeadless\Modules\PaymentGateway\Exceptions\RefundProcessException;
+use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\RefundProcessor;
+use WP_Error;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentReconciler;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\PaymentMethod\PaymentMethodFactory;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Responses\ProcessPaymentResponse;
@@ -48,7 +51,7 @@ final class PaymentGateway extends WC_Payment_Gateway
         $this->method_title       = 'Tagada Pro Headless';
         $this->method_description = 'Tagada checkout through a rotating pool of proxy domains.';
         $this->has_fields         = true;
-        $this->supports           = ['products'];
+        $this->supports           = ['products', 'refunds'];
 
         $this->init_form_fields();
         $this->init_settings();
@@ -197,6 +200,47 @@ final class PaymentGateway extends WC_Payment_Gateway
         }
 
         return ProcessPaymentResponse::failure()->toArray();
+    }
+
+    /**
+     * The refund button shows only for an order that carries a Tagada payment.
+     */
+    public function can_refund_order($order): bool
+    {
+        return $order instanceof WC_Order
+            && $this->supports('refunds')
+            && ImperaMain::resolve(RefundProcessor::class)->canRefund($order);
+    }
+
+    /**
+     * Called by WooCommerce after it saved its refund object; a WP_Error makes
+     * it delete that object again, and shows the message to the admin.
+     *
+     * @return bool|WP_Error
+     */
+    public function process_refund($order_id, $amount = null, $reason = '')
+    {
+        $order = wc_get_order($order_id);
+
+        if (!$order instanceof WC_Order) {
+            return new WP_Error('tagada_refund_error', 'The order could not be found.');
+        }
+
+        try {
+            ImperaMain::resolve(RefundProcessor::class)->process($order, $amount, (string) $reason);
+
+            return true;
+        } catch (RefundProcessException $e) {
+            return new WP_Error('tagada_refund_error', $e->getMessage());
+        } catch (Throwable $e) {
+            $this->logger->error(sprintf('Refund crashed: %s: %s | wc=%d', $e::class, $e->getMessage(), $order->get_id()), [
+                'trace' => $e->getTraceAsString(),
+            ]);
+
+            $order->add_order_note('Tagada refund failed with an unexpected error: ' . $e->getMessage() . ' - check the Tagada dashboard before trying again.');
+
+            return new WP_Error('tagada_refund_error', 'The refund could not be processed: ' . $e->getMessage());
+        }
     }
 
     /**

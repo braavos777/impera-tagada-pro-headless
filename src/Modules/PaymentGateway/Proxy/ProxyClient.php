@@ -40,6 +40,8 @@ final class ProxyClient
 
     public const PAYMENT_CAPTURE_ROUTE = '/payment/advance/capture';
 
+    public const PAYMENT_REFUND_ROUTE = '/payment/refund';
+
 
     public const SIGNATURE_HEADER = 'X-Signature';
 
@@ -64,6 +66,15 @@ final class ProxyClient
     public function paymentStatus(string $proxyDomain, array $payload): array
     {
         return $this->post($proxyDomain, self::PAYMENT_STATUS_ROUTE, $payload);
+    }
+
+    /**
+     * Refunds (part of) the payment of the order's attempt. A 200 with
+     * success:false is Tagada's refusal - no money moved.
+     */
+    public function refund(string $proxyDomain, array $payload): array
+    {
+        return $this->post($proxyDomain, self::PAYMENT_REFUND_ROUTE, $payload);
     }
 
     public function endpoint(string $proxyDomain, string $route): string

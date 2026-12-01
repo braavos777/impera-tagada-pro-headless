@@ -10,6 +10,7 @@ namespace ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases;
 use ImperaTagadaProHeadless\Core\Config\MetaKey;
 use ImperaTagadaProHeadless\Core\Config\PluginConfig;
 use ImperaTagadaProHeadless\Core\Contract\LoggerInterface;
+use ImperaTagadaProHeadless\Core\Support\Calculator;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Responses\ProxyPaymentResponse;
 use RuntimeException;
 use Throwable;
@@ -27,6 +28,8 @@ use WC_Order;
  *
  *   now                     | result                      | action
  *   ------------------------+-----------------------------+------------------------------
+ *   paid / refunded         | refundedAmountMinor > 0     | WC refund for what is not recorded yet
+ *                           |                             | (no gateway call, no restock)
  *   unpaid (incl. on-hold)  | succeeded, checks pass      | payment_complete(), turnover counted once
  *   unpaid                  | pending / on_hold           | on-hold, nothing else
  *   paid                    | succeeded, same payment     | idempotent, nothing repeated
@@ -36,8 +39,15 @@ use WC_Order;
  *   any                     | mismatch / other operation  | not applied; unpaid -> on-hold for a human
  *
  * The rotation turnover is counted only when the order becomes paid, once
- * (MetaKey::TurnoverCounted). The lock is never held across a call to the
- * proxy: callers take it after the answer is in hand.
+ * (MetaKey::TurnoverCounted); a refund does not give it back. The lock is
+ * never held across a call to the proxy: callers take it after the answer is
+ * in hand.
+ *
+ * Refunds: the proxy reports Tagada's refunded total of the payment. Whatever
+ * of it the order does not show yet - a refund made in the Tagada dashboard,
+ * or one whose answer was lost - becomes a WC refund. A refund made from the
+ * WC admin is already on the order (WooCommerce saves it before calling
+ * process_refund), so it is never added twice.
  */
 final class ApplyPaymentResult
 {
@@ -47,12 +57,15 @@ final class ApplyPaymentResult
 
     public const SOURCE_STATUS = 'status_check';
 
+    public const SOURCE_REFUND_CHECK = 'refund_check';
+
     public const OUTCOME_COMPLETED  = 'completed';
     public const OUTCOME_ON_HOLD    = 'on-hold';
     public const OUTCOME_IDEMPOTENT = 'idempotent';
     public const OUTCOME_IGNORED    = 'ignored';
     public const OUTCOME_FAILED     = 'failed';
     public const OUTCOME_CONFLICT   = 'conflict';
+    public const OUTCOME_REFUNDED   = 'refunded';
 
     private const LOCK_TIMEOUT = 10;
 
@@ -123,6 +136,12 @@ final class ApplyPaymentResult
     private function transition(WC_Order $order, ProxyPaymentResponse $result, string $source): array
     {
         $ids = sprintf('pp=%s wc=%d attempt=%s source=%s', (string) $result->getTransactionId(), $order->get_id(), $result->getAttemptId() ?: '-', $source);
+
+        // Before the "refunded / cancelled" guard: a fully refunded order
+        // still takes a refund report - it only ever finds nothing to add.
+        if ($result->getRefundedAmountMinor() > 0 && ($order->is_paid() || $order->has_status('refunded'))) {
+            return $this->reflectRefunds($order, $result, $source, $ids);
+        }
 
         if ($order->has_status(['refunded', 'cancelled'])) {
             $note = sprintf(
@@ -242,6 +261,72 @@ final class ApplyPaymentResult
         $order->add_order_note(sprintf('Tagada payment %s is %s (%s); the order is left as it is.', (string) $result->getTransactionId(), $result->getStatus(), $source));
 
         return $this->result(self::OUTCOME_IGNORED, $order);
+    }
+
+    /**
+     * Tagada's refunded total against the refunds the order already has: the
+     * difference becomes one WC refund. Only for the payment of this order's
+     * attempt; never more than the order total.
+     */
+    private function reflectRefunds(WC_Order $order, ProxyPaymentResponse $result, string $source, string $ids): array
+    {
+        $reason = $this->validator->validate($order, $result, false);
+
+        if ($reason === null && (string) $order->get_meta($this->config->meta(MetaKey::TransactionId)) === '') {
+            $reason = PaymentResultValidator::OPERATION_MISMATCH;
+        }
+
+        $currency = strtoupper((string) $order->get_currency());
+
+        if ($reason === null && $result->getCurrency() !== $currency) {
+            $reason = PaymentResultValidator::CURRENCY_MISMATCH;
+        }
+
+        if ($reason !== null) {
+            return $this->conflict($order, sprintf('Tagada refund NOT reflected - check by hand: %s (%s, payment %s).', $reason, $source, (string) ($result->getTransactionId() ?: '-')), false, $ids, $reason);
+        }
+
+        $refunded = $result->getRefundedAmountMinor();
+        $total    = Calculator::toMinor((string) $order->get_total(), $currency);
+        $recorded = Calculator::toMinor((string) $order->get_total_refunded(), $currency);
+
+        if ($refunded > $total) {
+            $order->add_order_note(sprintf('Tagada reports %s %s refunded, more than the order total - check by hand (%s).', Calculator::fromMinor($refunded, $currency), $currency, $source));
+            $this->logger->error(sprintf('Refund: Tagada total %d over the order total %d | %s', $refunded, $total, $ids));
+        }
+
+        $delta = min($refunded, $total) - $recorded;
+
+        if ($delta <= 0) {
+            return $this->result(self::OUTCOME_IDEMPOTENT, $order);
+        }
+
+        $amount = Calculator::fromMinor($delta, $currency);
+        $refund = wc_create_refund([
+            'order_id'       => $order->get_id(),
+            'amount'         => $amount,
+            'reason'         => sprintf('Refunded in Tagada (%s)', $source),
+            'refund_payment' => false,
+            'restock_items'  => false,
+        ]);
+
+        if (is_wp_error($refund)) {
+            return $this->conflict($order, sprintf('Tagada refund of %s %s NOT recorded here: %s (%s) - add it by hand.', $amount, $currency, $refund->get_error_message(), $source), false, $ids);
+        }
+
+        $order = $this->fresh($order->get_id());
+        $order->add_order_note(sprintf(
+            'Tagada refund recorded: %s %s (Tagada refunded in total %s %s, %s). Stock was not restocked.',
+            $amount,
+            $currency,
+            Calculator::fromMinor($refunded, $currency),
+            $currency,
+            $source
+        ));
+
+        $this->logger->info(sprintf('Refund reflected: %s %s, total %d | %s', $amount, $currency, $refunded, $ids));
+
+        return $this->result(self::OUTCOME_REFUNDED, $order);
     }
 
     /**

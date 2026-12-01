@@ -15,6 +15,7 @@ use ImperaTagadaProHeadless\Modules\PaymentGateway\RestApi\RouteRegister;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\ApplyPaymentResult;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentReconciler;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentResultValidator;
+use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\RefundProcessor;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\Proxy\ProxyClient;
 use ImperaTagadaProHeadless\Modules\ProxyManager\Domain\WpDbDomainRepository;
 use ImperaTagadaProHeadless\Modules\ProxyManager\DomainRotationService;
@@ -59,6 +60,14 @@ final class GatewayProvider implements ProviderInterface
             $container->get(ApplyPaymentResult::class),
             $container->get(LoggerInterface::class)
         ));
+
+        // Refunds from the WC admin (PaymentGateway::process_refund).
+        $container->singleton(RefundProcessor::class, static fn (Container $container) => new RefundProcessor(
+            $container->get(PluginConfig::class),
+            $container->get(ProxyClient::class),
+            $container->get(ApplyPaymentResult::class),
+            $container->get(LoggerInterface::class)
+        ));
     }
 
     public function boot(Container $container): void
@@ -74,6 +83,9 @@ final class GatewayProvider implements ProviderInterface
 
         // Background checks of payments whose outcome is not known yet.
         PaymentReconciler::register();
+
+        // The check after a refund whose answer was lost.
+        RefundProcessor::register();
 
     }
 }
