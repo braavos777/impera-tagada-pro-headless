@@ -111,7 +111,10 @@ final class ApplyPaymentResult
         }
     }
 
-    private function fresh(int $orderId): WC_Order
+    /**
+     * The order as stored now, past every object cache.
+     */
+    public function fresh(int $orderId): WC_Order
     {
         clean_post_cache($orderId);
         wp_cache_delete($orderId, 'orders');

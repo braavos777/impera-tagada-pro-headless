@@ -14,7 +14,8 @@ use Throwable;
  * A call to the proxy that did not produce a usable answer: transport failure,
  * non-2xx status or a body that is not JSON.
  *
- * The code is the HTTP status (0 for a transport failure); errorCode is the
+ * The code is the HTTP status (0 for a transport failure or a request never
+ * sent - see $sent); errorCode is the
  * proxy's own error_code (invalid_signature, merchant_not_allowed,
  * create_order_failed…) when it sent one. The message is for the log, never
  * for the customer.
@@ -27,6 +28,8 @@ final class ProxyRequestException extends Exception
         private readonly string $errorCode = '',
         ?Throwable $previous = null,
         public readonly array $body = [],
+        // False when the request never left this shop (no key, no domain, body not encodable).
+        public readonly bool $sent = true,
     ) {
         parent::__construct($message, $httpStatus, $previous);
     }

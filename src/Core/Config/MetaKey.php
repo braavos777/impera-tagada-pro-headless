@@ -53,6 +53,13 @@ enum MetaKey: string
     /** Set while the outcome of the attempt is not known (PaymentReconciler). */
     case Unknown       = 'payment_unknown';
 
+    /**
+     * Set while a refund sent to Tagada is not accounted for (RefundProcessor):
+     * {state: sending|unknown, amount_minor, at, tries}. No refund through
+     * Tagada while it is there; only a successful status check lifts it.
+     */
+    case RefundPending = 'refund_pending';
+
     /** The card form URL issued for this order by /card/frame-link (on the proxy in proxy_domain). */
     case FrameUrl      = 'frame_url';
 }

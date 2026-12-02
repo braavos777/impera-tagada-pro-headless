@@ -100,7 +100,7 @@ final class ProxyClient
                 $route
             ));
 
-            throw new ProxyRequestException('The proxy client is not configured: domain or proxy namespace is missing.');
+            throw new ProxyRequestException('The proxy client is not configured: domain or proxy namespace is missing.', sent: false);
         }
 
         // Any status: an order keeps talking to the proxy that took its payment.
@@ -109,14 +109,14 @@ final class ProxyClient
         if ($domain === null || !$domain->hasKey()) {
             $this->logger->error(sprintf('No shop key for proxy %s | route=%s', $proxyDomain, $route));
 
-            throw new ProxyRequestException(sprintf('The proxy domain %s is not in the pool or has no shop key.', $proxyDomain));
+            throw new ProxyRequestException(sprintf('The proxy domain %s is not in the pool or has no shop key.', $proxyDomain), sent: false);
         }
 
         $url  = $this->endpoint($proxyDomain, $route);
         $body = wp_json_encode($payload);
 
         if ($body === false) {
-            throw new ProxyRequestException('The request body could not be encoded as JSON.');
+            throw new ProxyRequestException('The request body could not be encoded as JSON.', sent: false);
         }
 
         // The body is encoded once: exactly these bytes are signed and sent.
