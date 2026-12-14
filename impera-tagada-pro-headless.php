@@ -4,7 +4,7 @@
  * Description: Tagada checkout through a rotating pool of proxy domains, for WooCommerce.
  * Author: Impera
  * Author URI:
- * Version: 1.5.0
+ * Version: 1.5.1
  * Requires at least: 6.0
  * Requires PHP: 8.2
  * WC requires at least: 8.0
