@@ -79,6 +79,13 @@ return [
             'default'     => 'WC-',
             'desc_tip'    => true,
         ],
+        'storefront_return_url' => [
+            'title'       => 'Storefront return URL',
+            'type'        => 'text',
+            'description' => 'Where the bank sends the buyer back after a redirect 3-D Secure check, e.g. https://shop.example/checkout/return. The order id and key are added to it. Empty: the WordPress site.',
+            'default'     => '',
+            'desc_tip'    => true,
+        ],
         'product_title_setting' => [
             'title'       => 'Overwrite product title',
             'type'        => 'text',

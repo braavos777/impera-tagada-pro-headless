@@ -63,6 +63,8 @@ final class ProxyPaymentResponse
         private readonly string $mode = '',
         private readonly string $state = '',
         private readonly int $refundedAmountMinor = 0,
+        private readonly ?array $action = null,
+        private readonly string $actionToken = '',
     )
     {}
 
@@ -93,6 +95,11 @@ final class ProxyPaymentResponse
             mode:          (string) ArrayUtil::getValue($response, 'mode', ''),
             state:         (string) ArrayUtil::getValue($response, 'state', ''),
             refundedAmountMinor: max(0, (int) ArrayUtil::getValue($response, 'refundedAmountMinor', 0)),
+            // 3-D Secure / bank redirect / radar: the step the buyer's card
+            // form has to run, and the proxy's token for reporting on it.
+            // Absent from older proxies: the payment is then a plain pending.
+            action:        is_array($response['action'] ?? null) && is_string($response['action']['type'] ?? null) ? $response['action'] : null,
+            actionToken:   is_string($response['action_token'] ?? null) ? $response['action_token'] : '',
         );
     }
 
@@ -103,6 +110,20 @@ final class ProxyPaymentResponse
     public function getRefundedAmountMinor(): int
     {
         return $this->refundedAmountMinor;
+    }
+
+    /**
+     * The step a pending payment waits for (type threeds | redirect | radar |
+     * error), null when it waits for nothing the buyer can do.
+     */
+    public function getAction(): ?array
+    {
+        return $this->action !== null && $this->actionToken !== '' ? $this->action : null;
+    }
+
+    public function getActionToken(): string
+    {
+        return $this->actionToken;
     }
 
     public function getAttemptId(): string

@@ -17,6 +17,7 @@ final class RouteRegister extends ApiEndpointsRegister
         return [
             PaymentNotifyRoute::class,
             CardFrameRoute::class,
+            OrderStatusRoute::class,
         ];
     }
 

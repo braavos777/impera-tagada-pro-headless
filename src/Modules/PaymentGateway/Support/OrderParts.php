@@ -141,8 +141,22 @@ final class OrderParts
     }
 
 
+    /**
+     * Where a bank redirect (3-D Secure) brings the buyer back: the headless
+     * storefront's return page when one is set, which reads the order's
+     * status from there; otherwise the WordPress site.
+     */
     public function buildReturnUrl(): string
     {
+        $storefront = trim((string) $this->settings->get('storefront_return_url', ''));
+
+        if (str_starts_with($storefront, 'https://') || str_starts_with($storefront, 'http://localhost')) {
+            return add_query_arg([
+                'order' => $this->order->get_id(),
+                'key'   => $this->order->get_order_key(),
+            ], $storefront);
+        }
+
         return $this->merchantUrl(SessionKey::ReturnFlag);
     }
 

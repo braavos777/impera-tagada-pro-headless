@@ -177,6 +177,12 @@ final class AdvancedCheckoutService implements PaymentMethodInterface
                     // Tagada decides later (3DS, review): its push or the
                     // reconciler settles the order.
                     ImperaMain::resolve(PaymentReconciler::class)->schedule($order->get_id(), 0);
+
+                    $action = $result->getAction();
+
+                    if ($action !== null) {
+                        return $this->awaitAction($applied['order'], $result, $action, $attemptId, $proxyDomain);
+                    }
                 }
 
                 WC()->cart?->empty_cart();
@@ -189,6 +195,42 @@ final class AdvancedCheckoutService implements PaymentMethodInterface
                 'DCL'
             );
         });
+    }
+
+    /**
+     * The payment waits for the buyer (3-D Secure, a bank redirect, a radar
+     * fingerprint): the checkout hands the step to the card form, which runs
+     * it and reports to the proxy. The cart stays - the buyer may still be
+     * declined and pay again. The order stays unpaid (on hold) until the
+     * proxy's push or the status check settles it.
+     *
+     * The keys reach the checkout JS as they are (classic) or as
+     * payment_details (Store API) - strings only, the action as JSON.
+     */
+    private function awaitAction(WC_Order $order, ProxyPaymentResponse $result, array $action, string $attemptId, string $proxyDomain): ProcessPaymentResponse
+    {
+        $type = (string) $action['type'];
+
+        $order->add_order_note(sprintf('3-D Secure required (attempt %s, step %s).', $attemptId, $type));
+
+        $this->logger->info(sprintf(
+            '3DS required for order: action %s | wc=%d pp=%s attempt=%s proxy=%s',
+            $type,
+            $order->get_id(),
+            (string) $result->getTransactionId(),
+            $attemptId,
+            $proxyDomain
+        ));
+
+        return ProcessPaymentResponse::success($order->get_checkout_order_received_url(), [
+            'impera_action'         => (string) wp_json_encode($action),
+            'impera_action_token'   => $result->getActionToken(),
+            'impera_attempt_id'     => $attemptId,
+            'impera_transaction_id' => (string) $result->getTransactionId(),
+            // The status poll after the step addresses the order by both.
+            'impera_order_id'       => (string) $order->get_id(),
+            'impera_order_key'      => (string) $order->get_order_key(),
+        ]);
     }
 
     private function buildPayload(WC_Order $order, string $mode, string $attemptId, string $tagadaToken): array
