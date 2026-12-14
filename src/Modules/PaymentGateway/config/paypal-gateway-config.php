@@ -82,7 +82,7 @@ return [
         'storefront_return_url' => [
             'title'       => 'Storefront return URL',
             'type'        => 'text',
-            'description' => 'Where the bank sends the buyer back after a redirect 3-D Secure check, e.g. https://shop.example/checkout/return. The order id and key are added to it. Empty: the WordPress site.',
+            'description' => 'The storefront page a buyer returns to after a bank redirect (3-D Secure), e.g. https://shop.example/checkout/return; order and key are added. It stays on this site: Tagada and the proxy never see it. Empty: the WordPress order page.',
             'default'     => '',
             'desc_tip'    => true,
         ],

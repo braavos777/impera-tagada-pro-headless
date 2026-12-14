@@ -11,6 +11,7 @@ use ImperaTagadaProHeadless\Core\Config\PluginConfig;
 use ImperaTagadaProHeadless\Core\Container;
 use ImperaTagadaProHeadless\Core\Contract\LoggerInterface;
 use ImperaTagadaProHeadless\Core\Contract\ProviderInterface;
+use ImperaTagadaProHeadless\Modules\PaymentGateway\Hooks\BankReturn;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\RestApi\RouteRegister;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\ApplyPaymentResult;
 use ImperaTagadaProHeadless\Modules\PaymentGateway\UseCases\PaymentReconciler;
@@ -86,6 +87,9 @@ final class GatewayProvider implements ProviderInterface
 
         // The check after a refund whose answer was lost.
         RefundProcessor::register();
+
+        // The buyer back from a bank redirect (3-D Secure).
+        BankReturn::register();
 
     }
 }
