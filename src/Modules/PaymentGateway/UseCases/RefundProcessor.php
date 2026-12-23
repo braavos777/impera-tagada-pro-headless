@@ -32,6 +32,12 @@ use WC_Order;
  * refunds made anywhere - here, in the Tagada dashboard, or lost on the way).
  * Only a successful check lifts the lock; there is no way around it.
  *
+ * Tagada may also accept a refund and finish it later (the proxy answers
+ * refund_pending when it did not finish in time): the same lock, but the
+ * scheduled checks lift it only once Tagada's refunded total includes that
+ * refund. The order action lifts it regardless - the way out when Tagada
+ * dropped the refund.
+ *
  * The proxy is also told what the shop believes Tagada has refunded so far
  * (refunded_minor_known) and refuses with 409 refund_out_of_sync when Tagada
  * says otherwise - a second click after a lost answer is caught there even if
@@ -56,6 +62,9 @@ final class RefundProcessor
     private const STATE_SENDING = 'sending';
 
     private const STATE_UNKNOWN = 'unknown';
+
+    /** Accepted by Tagada, not finished yet. */
+    private const STATE_PENDING = 'pending';
 
     public function __construct(
         private readonly PluginConfig $config,
@@ -207,6 +216,10 @@ final class RefundProcessor
             throw new RefundProcessException('Tagada refund declined: ' . $message);
         }
 
+        if (($answer['success'] ?? null) !== true && ($answer['error_code'] ?? null) === 'refund_pending') {
+            throw $this->accepted($order, $amountMinor, $known + $amountMinor, $currency, $ids);
+        }
+
         if (($answer['success'] ?? null) !== true) {
             // Signed, but neither a yes nor a no.
             throw $this->unknown($order, $decimal, $currency, 'unusable answer', 'the answer carries no success flag', $ids);
@@ -284,7 +297,8 @@ final class RefundProcessor
                 'attempt_id'    => $this->meta($order, MetaKey::AttemptId),
             ]);
 
-            $applied = $this->applier->apply($order->get_id(), ProxyPaymentResponse::fromProxyResponse($body), ApplyPaymentResult::SOURCE_REFUND_CHECK);
+            $response = ProxyPaymentResponse::fromProxyResponse($body);
+            $applied  = $this->applier->apply($order->get_id(), $response, ApplyPaymentResult::SOURCE_REFUND_CHECK);
 
             $this->logger->info(sprintf('Refund recheck: %s | wc=%d', $applied['outcome'], $order->get_id()));
 
@@ -292,14 +306,27 @@ final class RefundProcessor
                 throw new \RuntimeException('the payment could not be matched to the order (' . (string) ($applied['reason'] ?? '-') . ')');
             }
 
-            $order = $this->applier->fresh($order->get_id());
+            $order   = $this->applier->fresh($order->get_id());
+            $pending = $this->pending($order);
+            $missing = $pending !== null && $pending['state'] === self::STATE_PENDING && $response->getRefundedAmountMinor() < $pending['expected_minor'];
 
-            if ($this->pending($order) !== null) {
+            if ($missing && !$manual) {
+                $this->stillProcessing($order, $pending);
+
+                return;
+            }
+
+            if ($pending !== null) {
                 $order->delete_meta_data($this->config->meta(MetaKey::RefundPending));
                 $order->add_order_note(sprintf(
-                    'Tagada refunds checked: the order now shows %s %s refunded, as Tagada does. Refunds through Tagada are possible again.',
+                    'Tagada refunds checked: the order now shows %s %s refunded, as Tagada does. Refunds through Tagada are possible again.%s',
                     Calculator::fromMinor(Calculator::toMinor((string) $order->get_total_refunded(), strtoupper((string) $order->get_currency())), strtoupper((string) $order->get_currency())),
-                    strtoupper((string) $order->get_currency())
+                    strtoupper((string) $order->get_currency()),
+                    $missing ? sprintf(
+                        ' The refund of %s %s Tagada accepted earlier has NOT come through: check it in the Tagada dashboard before refunding again.',
+                        Calculator::fromMinor($pending['amount_minor'], strtoupper((string) $order->get_currency())),
+                        strtoupper((string) $order->get_currency())
+                    ) : ''
                 ));
                 $order->save();
             } elseif ($manual) {
@@ -428,6 +455,66 @@ final class RefundProcessor
     }
 
     /**
+     * Tagada accepted the refund and has not finished it: the lock stays until
+     * a check finds Tagada's refunded total at $expectedMinor.
+     */
+    private function accepted(WC_Order $order, int $amountMinor, int $expectedMinor, string $currency, string $ids): RefundProcessException
+    {
+        $note = sprintf(
+            'Tagada accepted the refund of %s %s and is still processing it. It will be added to this order automatically once completed. Do not refund again.',
+            Calculator::fromMinor($amountMinor, $currency),
+            $currency
+        );
+
+        $order->update_meta_data($this->config->meta(MetaKey::RefundPending), [
+            'state'          => self::STATE_PENDING,
+            'amount_minor'   => $amountMinor,
+            'expected_minor' => $expectedMinor,
+            'at'             => time(),
+            'tries'          => 0,
+        ]);
+        $order->add_order_note($note);
+        $order->save();
+
+        $this->scheduleRecheck($order->get_id(), self::RECHECK_DELAYS[0]);
+
+        $this->logger->warn(sprintf('Refund pending at Tagada: %d, refunded total expected %d | %s', $amountMinor, $expectedMinor, $ids));
+
+        return new RefundProcessException($note);
+    }
+
+    /**
+     * A scheduled check found the accepted refund still not in Tagada's total:
+     * the lock stays, the next check is scheduled while there is one left.
+     *
+     * @param array{state: string, amount_minor: int, expected_minor: int, at: int, tries: int} $pending
+     */
+    private function stillProcessing(WC_Order $order, array $pending): void
+    {
+        $currency = strtoupper((string) $order->get_currency());
+        $next     = self::RECHECK_DELAYS[++$pending['tries']] ?? null;
+
+        $note = sprintf(
+            'Tagada is still processing the refund of %s %s; refunds through Tagada stay locked. %s',
+            Calculator::fromMinor($pending['amount_minor'], $currency),
+            $currency,
+            $next !== null
+                ? sprintf('The next check runs in %d min.', intdiv($next, 60))
+                : 'No more automatic checks: look the refund up in the Tagada dashboard, then run the order action "Re-check Tagada refunds".'
+        );
+
+        $order->update_meta_data($this->config->meta(MetaKey::RefundPending), $pending);
+        $order->add_order_note($note);
+        $order->save();
+
+        if ($next !== null) {
+            $this->scheduleRecheck($order->get_id(), $next);
+        }
+
+        $this->logger->warn(sprintf('%s | wc=%d', $note, $order->get_id()));
+    }
+
+    /**
      * Tagada's refunded total is not what the order shows - typically a refund
      * whose answer was lost. Nothing was sent. The order stays locked and is
      * brought up to date by a status check shortly - not now: the WC refund of
@@ -502,7 +589,7 @@ final class RefundProcessor
     }
 
     /**
-     * @return array{state: string, amount_minor: int, at: int, tries: int}|null
+     * @return array{state: string, amount_minor: int, expected_minor: int, at: int, tries: int}|null
      */
     private function pending(WC_Order $order): ?array
     {
@@ -513,10 +600,12 @@ final class RefundProcessor
         }
 
         return [
-            'state'        => (string) ($value['state'] ?? self::STATE_UNKNOWN),
-            'amount_minor' => (int) ($value['amount_minor'] ?? 0),
-            'at'           => (int) ($value['at'] ?? 0),
-            'tries'        => (int) ($value['tries'] ?? 0),
+            'state'          => (string) ($value['state'] ?? self::STATE_UNKNOWN),
+            'amount_minor'   => (int) ($value['amount_minor'] ?? 0),
+            // Only for STATE_PENDING: Tagada's refunded total once it is done.
+            'expected_minor' => (int) ($value['expected_minor'] ?? 0),
+            'at'             => (int) ($value['at'] ?? 0),
+            'tries'          => (int) ($value['tries'] ?? 0),
         ];
     }
 

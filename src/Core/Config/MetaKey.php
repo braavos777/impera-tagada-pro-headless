@@ -55,8 +55,9 @@ enum MetaKey: string
 
     /**
      * Set while a refund sent to Tagada is not accounted for (RefundProcessor):
-     * {state: sending|unknown, amount_minor, at, tries}. No refund through
-     * Tagada while it is there; only a successful status check lifts it.
+     * {state: sending|unknown|pending, amount_minor, expected_minor, at, tries}.
+     * No refund through Tagada while it is there; only a successful status
+     * check lifts it - for "pending" one that finds the refund done.
      */
     case RefundPending = 'refund_pending';
 
